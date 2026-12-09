@@ -1,67 +1,96 @@
 # vless-mgr
 
-Парсер бесплатных VLESS-конфигов → проверка живости → публикация подписок
-(Marzban / sing-box / plain text) с авто-балансировщиком.
+Free VLESS configs in, working subscriptions out.
 
 ```
-TXT-источники (URL) → parse vless:// → probe (TCP + TLS) → GeoIP → подписки + backend
+TXT sources (URL) → parse vless:// → probe (TCP + TLS) → GeoIP → subscriptions + backend
 ```
 
 ---
 
-## Что это
+## What it does
 
-Раз в час (по умолчанию) сервис:
+Every hour (configurable) the collector:
 
-1. Скачивает TXT-файлы со ссылками `vless://`
-2. Парсит их (uuid, адрес, порт, TLS / Reality / WS / gRPC / HTTP, flow)
-3. Проверяет серверы: DNS → TCP connect → TLS handshake (для `security=tls`)
-4. Отбрасывает мёртвые и медленные (по умолчанию >1000 мс)
-5. Определяет страны через ip-api.com (батчами по 100 адресов)
-6. Пишет `configs.txt`, `best.txt`, `sub.json`
-7. Публикует результат в выбранный backend
+1. Downloads TXT files containing `vless://` links
+2. Parses them (uuid, host, port, TLS / Reality / WS / gRPC / HTTP, flow)
+3. Probes each server: DNS → TCP connect → TLS handshake (for `security=tls`)
+4. Drops dead and slow servers (default: slower than 1000 ms)
+5. Resolves country flags through ip-api.com (batches of 100)
+6. Writes `configs.txt`, `best.txt`, `sub.json`
+7. Publishes the result to the configured backend
 
-Ранее проверенные живые серверы **всегда** перепроверяются первыми, поэтому
-выдача не «мигает» от цикла к циклу.
+Servers that were alive in the previous cycle are always re-probed first, so the
+published list does not churn between runs.
 
 ---
 
-## Быстрый старт (Docker)
+## Quick start (Docker)
 
 ```bash
 git clone <repo> && cd vless-mgr
-cp .env.example .env      # при желании поправьте BACKEND / SOURCES
-mkdir -p data
-docker compose up -d --build
+cp .env.example .env      # optional: tune BACKEND / SOURCES
+./run.sh                  # build + start, then prints the URLs
 ```
 
-Создать админа в Marzban (один раз, пароль по умолчанию `admin`):
+Windows: `run.bat`
+
+Create the Marzban admin user once:
 
 ```bash
-docker compose exec marzban sh -c 'printf "\n\n" | python /code/marzban-cli.py admin create -u admin --sudo'
+./run.sh marzban-admin    # Windows: run.bat marzban-admin
 ```
+
+Default panel credentials: `admin` / `admin` (see `MARZBAN_PASSWORD`).
+
+### Launcher commands
+
+`./run.sh` (Linux/macOS) and `run.bat` (Windows) are thin wrappers around
+`docker compose`. They create `.env` from `.env.example` and `data/` on first
+use, then just proxy the command.
+
+| Command | What it does |
+|---|---|
+| `./run.sh` | `docker compose up -d --build`, then prints subscription/panel URLs |
+| `./run.sh once` | run one collection cycle in a throwaway container and exit |
+| `./run.sh logs` | follow collector logs (`logs -f --tail=100`) |
+| `./run.sh status` | show container status (`docker compose ps`) |
+| `./run.sh restart` | rebuild and recreate the stack (`--force-recreate`) |
+| `./run.sh down` | stop and remove the stack |
+| `./run.sh pull` | pull base images |
+| `./run.sh marzban-admin` | create the Marzban admin user inside the container |
+| `./run.sh help` | usage |
+
+Extra arguments are passed to compose, e.g. `./run.sh logs marzban` or
+`./run.sh down -v`.
+
+Requirements: Docker Engine + Docker Compose v2 (`docker compose`).
+The scripts exit with a clear message if Docker is missing or the daemon is down.
+Bind mounts are labelled `:z`, so the stack works on SELinux hosts (Fedora/RHEL)
+without manual relabelling.
 
 ---
 
-## Эндпоинты подписок
+## Subscription endpoints
 
-Отдаёт контейнер `sub-server` (по умолчанию порт `8080`):
+Served by the `sub-server` container (port `8080` by default):
 
-| Ссылка | Формат | Для кого |
+| URL | Format | For |
 |---|---|---|
-| `http://localhost:8080/sub` | **Sing-box JSON** | sing-box / Hiddify: все серверы + `urltest` balancer «🇺🇳 Best» |
-| `http://localhost:8080/sub.json` | то же | для клиентов, которым нужен явный `.json` |
-| `http://localhost:8080/sub.txt` | Plain text | v2rayNG, Nekobox, V2Box, Streisand и любые другие |
-| `http://localhost:8080/best` | Plain text | только топ-10 самых быстрых |
-| `http://localhost:8000` | Web UI | панель Marzban |
+| `http://localhost:8080/sub` | **sing-box JSON** | sing-box / Hiddify: every server plus a `urltest` balancer named `🇺🇳 Best` |
+| `http://localhost:8080/sub.json` | same | clients that require an explicit `.json` path |
+| `http://localhost:8080/sub.txt` | Plain text | v2rayNG, Nekobox, V2Box, Streisand, anything else |
+| `http://localhost:8080/best` | Plain text | fastest 10 configs |
+| `http://localhost:8000` | Web UI | Marzban panel |
 
-Пока первый цикл не завершился, файлов нет — сервер отвечает `503` с
-`Retry-After: 60` (а не пустым ответом). Файлы пишутся атомарно
-(`tmp` + `rename`), поэтому клиент никогда не получит обрезанную подписку.
+Until the first collection cycle finishes, files do not exist and the server
+answers `503` with `Retry-After: 60` (instead of an empty reply). Files are
+written atomically (`tmp` + `rename`), so a client can never fetch a truncated
+subscription.
 
-### Как работает балансировка
+### How balancing works
 
-**`/sub` (sing-box).** Генерируется полноценный конфиг:
+**`/sub` (sing-box).** A complete config is generated:
 
 ```json
 {
@@ -75,89 +104,92 @@ docker compose exec marzban sh -c 'printf "\n\n" | python /code/marzban-cli.py a
 }
 ```
 
-Reality-серверы получают `tls.reality` (`public_key` + `short_id`) и `utls`,
-TLS-серверы — `tls` c `server_name` и fingerprint. Серверы на транспортах
-`kcp`/`quic` (их нет в актуальном sing-box) и Reality без `pbk` в этот файл
-не попадают — они остаются в `configs.txt`/`best.txt`.
+Reality servers get a `tls.reality` block (`public_key` + `short_id`) plus
+`utls`; TLS servers get `tls` with `server_name` and fingerprint. Servers using
+`kcp`/`quic` transports (removed from current sing-box) and Reality servers
+without `pbk` are skipped in this feed but stay in the text subscriptions.
 
-**Marzban.** Живые серверы **не** становятся пользователями с чужими uuid —
-они добавляются в Xray как `outbounds`, а рядом создаётся:
+**Marzban.** Alive servers do **not** become users with foreign uuids. They are
+installed as Xray `outbounds`, and next to them the collector creates:
 
-* inbound `vless-auto` на свободном порту из `MARZBAN_INBOUND_PORT_RANGE`;
+* an inbound `vless-auto` on a free port from `MARZBAN_INBOUND_PORT_RANGE`;
 * `balancers: [{ tag: "vls-mgr", selector: ["vls-mgr-"], strategy: { type: "leastPing" } }]`;
-* правило роутинга `inboundTag: ["vless-auto"] → balancerTag: "vls-mgr"`;
-* `observatory` для измерения задержек.
+* a routing rule `inboundTag: ["vless-auto"] → balancerTag: "vls-mgr"`;
+* an `observatory` block to measure latency.
 
-Пользователи Marzban — это клиенты **нашего** inbound, их трафик реально уходит
-через выбранный живой сервер. Конфиг ядра обновляется и перезапускается только
-при изменениях; пользователи создаются/обновляются идемпотентно (uuid детерминирован),
-а исчезнувшие серверы удаляются из Marzban автоматически.
+Marzban users are clients of **our** inbound, so their traffic actually leaves
+through the selected live server. The core config is only PUT and restarted when
+it changes; users are upserted idempotently (deterministic uuid) and users of
+servers that disappeared are pruned automatically.
 
-> Порт inbound-а должен быть доступен снаружи: в compose опубликован диапазон
-> `MARZBAN_INBOUND_PORT_RANGE` (по умолчанию `20000-20100`).
+> The inbound port must be reachable from the outside: compose publishes
+> `MARZBAN_INBOUND_PORT_RANGE` (default `20000-20100`).
 
 ---
 
-## Конфигурация
+## Configuration
 
-Все параметры читаются из `.env` / переменных окружения (см. `.env.example`).
+Everything is read from `.env` / environment variables — see `.env.example`.
 
-| Переменная | По умолчанию | Описание |
+| Variable | Default | Description |
 |---|---|---|
-| `SOURCES` | встроенный фид | TXT-URL со ссылками, через запятую или JSON-массив |
+| `SOURCES` | built-in feed | TXT URLs with configs, comma-separated or a JSON array |
 | `BACKEND` | `json` | `json` \| `marzban` \| `xray` \| `all` |
-| `PROBE_TIMEOUT` | `5` | таймаут DNS/TCP/TLS на сервер, сек |
-| `PROBE_CONCURRENCY` | `20` | параллельных проверок |
-| `PROBE_SAMPLE` | `300` | `0` — проверять всё; `N` — ранее живые + случайное добор до N |
-| `MAX_LATENCY_MS` | `1000` | медленнее — не публикуем |
-| `GEOIP_ENABLED` | `true` | определять страны (флаги в названиях) |
-| `GEOIP_URL` | `http://ip-api.com/batch` | бесплатный тариф ip-api работает только по HTTP |
-| `DATA_DIR` | `data` | куда писать подписки и состояние |
-| `SUB_PORT` | `8080` | порт `sub-server` |
-| `SUB_INBOUND_PORT` | `2080` | локальный mixed-inbound внутри sing-box конфига |
-| `SUB_INSECURE` | `true` | разрешать невалидные сертификаты в sing-box фиде |
-| `BEST_COUNT` | `10` | сколько серверов в `best.txt` |
-| `MARZBAN_URL` | — | обязателен для `BACKEND=marzban` |
-| `MARZBAN_USERNAME` / `MARZBAN_PASSWORD` | — | доступ к API панели |
-| `MARZBAN_TIMEOUT` | `20` | таймаут HTTP-запросов к Marzban |
-| `MARZBAN_INBOUND_PORT` | `0` | `0` — взять первый свободный из диапазона |
-| `MARZBAN_INBOUND_PORT_RANGE` | `20000-20100` | диапазон для авто-выбора порта |
-| `INBOUND_REMARK_PREFIX` | `[VLS-MGR]` | префикс имён создаваемых пользователей |
-| `INTERVAL` | `3600` | период цикла в режиме `--daemon` |
-| `STATE_FILE` | `data/state.json` | состояние между циклами |
-| `LOG_LEVEL` | `INFO` | уровень логов |
+| `PROBE_TIMEOUT` | `5` | per-server DNS/TCP/TLS timeout, seconds |
+| `PROBE_CONCURRENCY` | `20` | parallel probes |
+| `PROBE_SAMPLE` | `300` | `0` = probe everything; `N` = previously alive + random fill up to N |
+| `MAX_LATENCY_MS` | `1000` | slower servers are not published |
+| `GEOIP_ENABLED` | `true` | resolve country flags |
+| `GEOIP_URL` | `http://ip-api.com/batch` | the free ip-api tier is HTTP-only |
+| `DATA_DIR` | `data` | where subscriptions and state are written |
+| `SUB_PORT` | `8080` | `sub-server` port |
+| `SUB_INBOUND_PORT` | `2080` | local mixed inbound inside the sing-box profile |
+| `SUB_INSECURE` | `true` | allow invalid TLS certificates in the sing-box feed |
+| `BEST_COUNT` | `10` | how many servers go into `best.txt` |
+| `MARZBAN_URL` | — | required for `BACKEND=marzban` |
+| `MARZBAN_USERNAME` / `MARZBAN_PASSWORD` | — | panel API credentials |
+| `MARZBAN_TIMEOUT` | `20` | Marzban HTTP timeout, seconds |
+| `MARZBAN_INBOUND_PORT` | `0` | `0` = pick the first free port from the range |
+| `MARZBAN_INBOUND_PORT_RANGE` | `20000-20100` | port pool for auto-selection |
+| `INBOUND_REMARK_PREFIX` | `[VLS-MGR]` | prefix for generated usernames |
+| `INTERVAL` | `3600` | cycle period in `--daemon` mode |
+| `STATE_FILE` | `data/state.json` | state persisted between cycles |
+| `LOG_LEVEL` | `INFO` | log level |
 
 ---
 
-## Локальная разработка
+## Local development (no Docker)
 
 ```bash
-uv sync                    # venv + зависимости (включая dev-группу)
-uv run local-vless-mgr --once
-uv run pytest              # 96 тестов
+uv sync                          # venv + deps, including the dev group
+uv run local-vless-mgr --once    # one cycle
+uv run local-vless-mgr --daemon  # daemon, INTERVAL from .env
+uv run python -m local_vless_mgr.subserver   # subscription server on :8080
+uv run pytest                    # 96 tests
 uv run ruff check .
 ```
 
-`python main.py` тоже работает из корня репозитория (тонкий шим над пакетом).
-Версия Python — 3.13 (см. `.python-version`, `pyproject.toml`, `Dockerfile`).
+`python main.py` also works from the repository root (a thin shim over the
+package). Python is 3.13 everywhere (`.python-version`, `pyproject.toml`,
+`Dockerfile`).
 
-### Структура
+### Layout
 
 ```
 src/local_vless_mgr/
-├── cli.py            # аргументы, баннер, логирование
+├── cli.py            # arguments, banner, logging
 ├── config.py         # pydantic-settings
-├── collector.py      # один цикл: fetch → probe → geoip → подписки → backend
+├── collector.py      # one cycle: fetch → probe → geoip → subscriptions → backend
 ├── monitor.py        # run_once / run_daemon
-├── models.py         # VLESS-модели, to_uri (percent-encoding), sing-box конвертеры
-├── parser.py         # vless:// → VlessConfig (IPv6, flow, reality, дедупликация)
-├── fetcher.py        # параллельная загрузка TXT-источников
+├── models.py         # VLESS models, percent-encoded to_uri, sing-box converters
+├── parser.py         # vless:// → VlessConfig (IPv6, flow, reality, dedupe)
+├── fetcher.py        # parallel TXT source download
 ├── prober.py         # DNS + TCP + TLS handshake, bounded worker pool
-├── geoip.py          # ip-api.com батчами по 100
+├── geoip.py          # ip-api.com batches of 100
 ├── subscription.py   # configs.txt / best.txt / sub.json
-├── state.py          # стабильный сэмплинг и состояние между циклами
-├── subserver.py      # aiohttp-сервер подписок
-├── utils.py          # атомарная запись файлов
+├── state.py          # stable sampling and cross-cycle state
+├── subserver.py      # aiohttp subscription server
+├── utils.py          # atomic file writes
 └── backends/
     ├── json_file.py
     ├── xray_outbound.py
@@ -166,14 +198,15 @@ src/local_vless_mgr/
 
 ---
 
-## Ограничения
+## Limitations
 
-* **Reality** проверяется только на уровне TCP: корректный handshake требует
-  reality-ключа клиента, а не обычного TLS.
-* **TLS-проверка** выполняет реальный handshake без проверки сертификата.
-* Транспорты `kcp`/`quic` не попадают в sing-box-фид (удалены из sing-box),
-  но остаются в текстовых подписках.
-* Бесплатный ip-api: ≤100 IP за запрос и ~15 запросов/мин — больше 1500 живых
-  серверов за цикл страна может остаться неопределённой (флаг не ставится).
-* `SUB_INSECURE=true` отключает проверку сертификатов в sing-box-подписке:
-  у большинства бесплатных серверов они самоподписанные.
+* **Reality** is probed at the TCP level only: a correct handshake requires the
+  reality client key, not a plain TLS session.
+* **TLS probing** performs a real handshake with certificate verification
+  disabled.
+* `kcp`/`quic` transports are skipped in the sing-box feed (removed from
+  sing-box) but kept in the text subscriptions.
+* The free ip-api tier allows ≤100 IPs per request and ~15 requests/minute;
+  beyond ~1500 alive servers a country may stay unresolved (no flag).
+* `SUB_INSECURE=true` disables certificate checks in the sing-box feed, because
+  most free servers use self-signed certificates.

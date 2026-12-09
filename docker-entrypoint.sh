@@ -1,5 +1,13 @@
 #!/bin/sh
-# Wait for the Marzban API before starting the collector, then exec it.
+# vless-mgr container entrypoint.
+#
+#   docker run ... image                 -> collector daemon (image CMD)
+#   docker run ... image --once          -> collector, one cycle
+#   docker run ... image python -m local_vless_mgr.subserver
+#                                        -> subscription server
+#
+# Flags (anything starting with "-") are forwarded to the collector CLI;
+# any other command is executed as-is.
 set -eu
 
 if [ "${WAIT_FOR_MARZBAN:-1}" = "1" ] && [ "${BACKEND:-json}" != "json" ]; then
@@ -11,4 +19,10 @@ if [ "${WAIT_FOR_MARZBAN:-1}" = "1" ] && [ "${BACKEND:-json}" != "json" ]; then
     echo "Marzban is reachable, starting collector..."
 fi
 
-exec python -m local_vless_mgr "$@"
+case "${1:-}" in
+    "" | -*)
+        set -- python -m local_vless_mgr "$@"
+        ;;
+esac
+
+exec "$@"

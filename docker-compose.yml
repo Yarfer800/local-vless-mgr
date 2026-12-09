@@ -77,7 +77,7 @@ services:
     depends_on:
       - marzban
     volumes:
-      - ./data:/app/data
+      - ./data:/app/data:z
 
   # ─── HTTP-сервер подписок ──────────────────────────────
   sub-server:
@@ -85,15 +85,14 @@ services:
     image: local-vless-mgr:latest
     container_name: vls-subs
     restart: unless-stopped
-    entrypoint: ["python", "-m", "local_vless_mgr.subserver"]
-    command: []
+    command: ["python", "-m", "local_vless_mgr.subserver"]
     environment:
       DATA_DIR: /data
       SUB_PORT: "8080"
     ports:
       - "${SUB_PORT:-8080}:8080"
     volumes:
-      - ./data:/data
+      - ./data:/data:z
 
 volumes:
   vls_mysql_data:
