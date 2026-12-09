@@ -1,7 +1,7 @@
 [project]
 name = "local-vless-mgr"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "Collect free VLESS configs, probe them, and publish Marzban / sing-box / plain-text subscriptions"
 readme = "README.md"
 authors = [
     { name = "Yarfer", email = "192266724+Yarfer800@users.noreply.github.com" }
@@ -14,8 +14,36 @@ dependencies = [
 ]
 
 [project.scripts]
-local-vless-mgr = "local_vless_mgr:main"
+local-vless-mgr = "local_vless_mgr.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "ASYNC", "PERF", "PT"]
+ignore = [
+    "RUF001", # ambiguous unicode (emoji flags in labels)
+    "RUF002",
+    "RUF003",
+    "SIM108",   # ternaries are not always more readable
+    "ASYNC109", # explicit timeouts are part of the public API
+]

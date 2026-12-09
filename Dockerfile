@@ -1,25 +1,32 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
+
+# uv (pinned to the same major as the lockfile generator)
+COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /bin/uv
+
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
-# Для curl (ожидание Marzban) и минимальной диагностики
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl && \
-    rm -rf /var/lib/apt/lists/*
+# curl is used by the entrypoint to wait for Marzban
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Dependencies first for better layer caching; the project itself after.
+COPY pyproject.toml uv.lock README.md ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-project
 
-COPY src/ src/
-COPY main.py .
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev
 
-# Ждём Marzban API, потом запускаем демон
-CMD ["sh", "-c", "\
-    MARZBAN_CHECK=\"${MARZBAN_URL:-http://marzban:8000}\"; \
-    echo \"Waiting for Marzban at $MARZBAN_CHECK ...\"; \
-    until curl -s \"${MARZBAN_CHECK}/api/inbounds\" > /dev/null 2>&1; do \
-        sleep 3; \
-    done; \
-    echo 'Marzban is ready, starting collector...'; \
-    python main.py --daemon \
-"]
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["--daemon"]

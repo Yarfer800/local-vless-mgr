@@ -33,7 +33,13 @@ async def run_daemon(settings: Settings) -> None:
     while True:
         try:
             await run_once(settings)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             log.exception("Collection cycle failed")
+
         log.info("Sleeping for %d seconds...", settings.interval)
-        await asyncio.sleep(settings.interval)
+        try:
+            await asyncio.sleep(settings.interval)
+        except asyncio.CancelledError:
+            raise
