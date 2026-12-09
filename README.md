@@ -186,6 +186,56 @@ Everything is read from `.env` / environment variables — see `.env.example`.
 
 ---
 
+## Standalone binaries and container image
+
+Prebuilt artifacts are published by the `release` workflow on every `v*` tag
+(or manually via *Actions → release → Run workflow*):
+
+| Asset | What it is |
+|---|---|
+| `vless-mgr-linux-x86_64` | collector, one file, no Python needed (~22 MB) |
+| `vless-mgr-subserver-linux-x86_64` | subscription server, one file |
+| `vless-mgr-windows-x86_64.exe` | collector for Windows |
+| `vless-mgr-subserver-windows-x86_64.exe` | subscription server for Windows |
+
+Binaries come from GitHub **Releases** (raw files are not what GitHub Packages
+stores); the container image comes from **GitHub Packages** (ghcr.io):
+
+```bash
+docker pull ghcr.io/yarfer800/local-vless-mgr:latest
+docker run --rm -v "$PWD/data:/app/data:z" -e BACKEND=json \
+    ghcr.io/yarfer800/local-vless-mgr:latest --once
+```
+
+To use the published image instead of a local build, replace `build: .` with
+`image: ghcr.io/yarfer800/local-vless-mgr:latest` in `docker-compose.yml`.
+
+Standalone binaries read `.env` from the working directory and write to
+`data/`, exactly like the Docker setup:
+
+```bash
+# Linux / macOS
+chmod +x vless-mgr-linux-x86_64
+./vless-mgr-linux-x86_64 --once
+```
+
+```bat
+rem Windows
+vless-mgr-windows-x86_64.exe --once
+```
+
+Rebuild them yourself (PyInstaller cannot cross-compile — run it on the target
+OS):
+
+```bash
+bash packaging/build.sh          # -> dist/vless-mgr, dist/vless-mgr-subserver
+```
+
+Note on Windows: the collector binary is unsigned, so SmartScreen may warn on
+first launch; the `.env` file has to be UTF-8 without BOM.
+
+---
+
 ## Local development (no Docker)
 
 ```bash
@@ -225,6 +275,11 @@ src/local_vless_mgr/
     ├── json_file.py
     ├── xray_outbound.py
     └── marzban.py
+
+packaging/
+├── build.sh            # PyInstaller build (per-OS, used by CI)
+├── entry_collector.py  # frozen-entry point for the collector
+└── entry_subserver.py  # frozen entry point for sub-server
 
 termux/
 ├── install.sh          # Termux bootstrap (venv, aiohttp, env file)
