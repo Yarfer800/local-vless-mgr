@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
-import os
 from pathlib import Path
 
 from aiohttp import web
+
+from . import __version__
+from .config import Settings
 
 log = logging.getLogger(__name__)
 
@@ -66,15 +69,38 @@ def create_app(data_dir: str | Path = "data") -> web.Application:
     return app
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="local-vless-mgr-subserver",
+        description="Serve generated VLESS subscriptions over HTTP",
+    )
+    parser.add_argument("--env", default=".env", help="Path to .env file (default: .env)")
+    parser.add_argument("--host", default=None, help="Bind address (overrides SUB_HOST)")
+    parser.add_argument("--port", type=int, default=None, help="Port (overrides SUB_PORT)")
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Directory with sub.json / configs.txt / best.txt (overrides DATA_DIR)",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    settings = Settings(_env_file=args.env)
+
     logging.basicConfig(
-        level=logging.INFO,
+        level=getattr(logging, settings.log_level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    data_dir = os.getenv("DATA_DIR", "data")
-    port = int(os.getenv("SUB_PORT", "8080"))
-    log.info("Serving subscriptions from %s on 0.0.0.0:%d", data_dir, port)
-    web.run_app(create_app(data_dir), host="0.0.0.0", port=port, print=None)
+
+    host = args.host or settings.sub_host
+    port = args.port or settings.sub_port
+    data_dir = args.data_dir or settings.data_dir
+
+    log.info("Serving subscriptions from %s on %s:%d", data_dir, host, port)
+    web.run_app(create_app(data_dir), host=host, port=port, print=None)
 
 
 if __name__ == "__main__":

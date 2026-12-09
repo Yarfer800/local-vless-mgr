@@ -71,6 +71,33 @@ without manual relabelling.
 
 ---
 
+## Android (Termux)
+
+The collector can also run **on the phone**, next to a localhost-only
+subscription server, so v2rayNG/Hiddify subscribe to
+`http://127.0.0.1:8080/sub.txt`. No Docker, no Marzban: `BACKEND=json` only.
+
+```bash
+pkg install git
+git clone https://github.com/Yarfer800/local-vless-mgr ~/vless-mgr
+cd ~/vless-mgr
+bash termux/install.sh
+bash termux/run.sh start
+bash termux/run.sh status
+```
+
+`termux/run.sh` also supports `stop`, `restart`, `once`, `logs` and
+`start [all|subs|collector]`. Full guide, phone-tuned defaults, wake-lock and
+troubleshooting: **[termux/README.md](termux/README.md)**.
+
+Termux ships Python 3.12 and cannot build `pydantic-core` (Rust) reliably, so
+`pydantic` lives in the optional `server` extra: the Docker image and local dev
+use it, Termux installs only `aiohttp` + `python-dotenv` and falls back to a
+stdlib settings implementation (`config_lite.py`, parity-tested against the
+pydantic one). Force the fallback with `VLESS_MGR_CONFIG=lite`.
+
+---
+
 ## Subscription endpoints
 
 Served by the `sub-server` container (port `8080` by default):
@@ -142,6 +169,7 @@ Everything is read from `.env` / environment variables — see `.env.example`.
 | `GEOIP_ENABLED` | `true` | resolve country flags |
 | `GEOIP_URL` | `http://ip-api.com/batch` | the free ip-api tier is HTTP-only |
 | `DATA_DIR` | `data` | where subscriptions and state are written |
+| `SUB_HOST` | `0.0.0.0` | bind address of `sub-server` (`127.0.0.1` in Termux) |
 | `SUB_PORT` | `8080` | `sub-server` port |
 | `SUB_INBOUND_PORT` | `2080` | local mixed inbound inside the sing-box profile |
 | `SUB_INSECURE` | `true` | allow invalid TLS certificates in the sing-box feed |
@@ -165,20 +193,23 @@ uv sync                          # venv + deps, including the dev group
 uv run local-vless-mgr --once    # one cycle
 uv run local-vless-mgr --daemon  # daemon, INTERVAL from .env
 uv run python -m local_vless_mgr.subserver   # subscription server on :8080
-uv run pytest                    # 96 tests
+uv run pytest                    # 125 tests
 uv run ruff check .
 ```
 
 `python main.py` also works from the repository root (a thin shim over the
-package). Python is 3.13 everywhere (`.python-version`, `pyproject.toml`,
-`Dockerfile`).
+package). Python 3.13 is used for Docker (`.python-version`, `Dockerfile`);
+`requires-python` is `>=3.12` so the collector also runs on Termux.
 
 ### Layout
 
 ```
 src/local_vless_mgr/
 ├── cli.py            # arguments, banner, logging
-├── config.py         # pydantic-settings
+├── config.py         # Settings selector (pydantic or stdlib fallback)
+├── config_pydantic.py# pydantic-settings implementation (servers, Docker)
+├── config_lite.py    # stdlib .env reader for Termux (no Rust/pydantic)
+├── config_common.py  # SOURCES parsing shared by both implementations
 ├── collector.py      # one cycle: fetch → probe → geoip → subscriptions → backend
 ├── monitor.py        # run_once / run_daemon
 ├── models.py         # VLESS models, percent-encoded to_uri, sing-box converters
@@ -194,6 +225,12 @@ src/local_vless_mgr/
     ├── json_file.py
     ├── xray_outbound.py
     └── marzban.py
+
+termux/
+├── install.sh          # Termux bootstrap (venv, aiohttp, env file)
+├── run.sh              # start/stop/status/logs supervisor
+├── termux.env.example  # phone-tuned defaults
+└── README.md           # Android guide
 ```
 
 ---

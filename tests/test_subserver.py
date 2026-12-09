@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from local_vless_mgr import subserver
 from local_vless_mgr.subserver import create_app
 
 
@@ -52,3 +54,46 @@ async def test_no_store_headers(tmp_path):
         resp = await client.get("/sub.json")
         assert resp.headers["Cache-Control"] == "no-store"
         assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def _fake_settings(**overrides):
+    values = {
+        "sub_host": "127.0.0.1",
+        "sub_port": 1234,
+        "data_dir": "/tmp/vless-data",
+        "log_level": "INFO",
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_main_uses_settings(monkeypatch):
+    captured: dict = {}
+    monkeypatch.setattr(subserver.web, "run_app", lambda app, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(subserver, "Settings", lambda _env_file=None: _fake_settings())
+
+    subserver.main(["--env", "custom.env"])
+
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 1234
+
+
+def test_main_cli_flags_override_settings(monkeypatch, tmp_path):
+    captured: dict = {}
+    monkeypatch.setattr(subserver.web, "run_app", lambda app, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(subserver, "Settings", lambda _env_file=None: _fake_settings())
+
+    subserver.main(
+        ["--host", "0.0.0.0", "--port", "9999", "--data-dir", str(tmp_path)]
+    )
+
+    assert captured["host"] == "0.0.0.0"
+    assert captured["port"] == 9999
+
+
+def test_version_flag(capsys):
+    import pytest
+
+    with pytest.raises(SystemExit):
+        subserver.build_parser().parse_args(["--version"])
+    assert "local-vless-mgr-subserver" in capsys.readouterr().out

@@ -1,0 +1,4 @@
+# Python dependencies that build on Android/Termux without Rust.
+# pydantic is intentionally absent: config.py falls back to config_lite.py.
+aiohttp>=3.9,<4
+python-dotenv>=1.0,<2

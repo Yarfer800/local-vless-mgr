@@ -6,9 +6,17 @@ readme = "README.md"
 authors = [
     { name = "Yarfer", email = "192266724+Yarfer800@users.noreply.github.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.12"
+# Base install stays buildable on Android/Termux (no Rust required).
 dependencies = [
     "aiohttp>=3.9,<4",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.optional-dependencies]
+# pydantic-settings for servers, Docker and local development.
+# Termux installs without it and uses the stdlib fallback in config_lite.py.
+server = [
     "pydantic>=2.0,<3",
     "pydantic-settings>=2.0,<3",
 ]
@@ -18,6 +26,8 @@ local-vless-mgr = "local_vless_mgr.cli:main"
 
 [dependency-groups]
 dev = [
+    "pydantic>=2.0,<3",
+    "pydantic-settings>=2.0,<3",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
