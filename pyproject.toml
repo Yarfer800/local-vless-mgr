@@ -1,0 +1,21 @@
+[project]
+name = "local-vless-mgr"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Yarfer", email = "192266724+Yarfer800@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "aiohttp>=3.9,<4",
+    "pydantic>=2.0,<3",
+    "pydantic-settings>=2.0,<3",
+]
+
+[project.scripts]
+local-vless-mgr = "local_vless_mgr:main"
+
+[build-system]
+requires = ["uv_build>=0.12.1,<0.13.0"]
+build-backend = "uv_build"
