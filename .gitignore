@@ -2,14 +2,23 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
-*.lock
 .venv/
+
+# Build artifacts
+build/
+dist/
 
 # Project data
 data/
 
 # Environment
 .env
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # IDE
 .vscode/
