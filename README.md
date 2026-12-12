@@ -146,6 +146,43 @@ The JSON API is intentionally tiny:
 Headless modes stay available: `--once` (single cycle) and `--daemon` (loop
 only, no HTTP at all).
 
+## Service checks through the tunnel
+
+An open TCP port does not prove that a config works: a wrong uuid, a broken
+Reality key or a server that silently drops traffic all pass the TCP probe.
+With `SERVICE_CHECK_ENABLED=true` the collector therefore loads the config into
+a real **Xray core** as the only outbound and requests the configured URLs
+through it:
+
+```text
+fastest N alive configs → xray run -c <generated config> → HTTP inbound on 127.0.0.1
+                                                          ↓
+                                        GET https://telegram.org/ (through the tunnel)
+```
+
+* Every request goes through the tunnel. There is no direct fallback: if the
+  core cannot start, the check fails and says why.
+* Results are written to `data/service_checks.json` and shown in the panel as
+  per-site chips (`telegram.org ✓ 240ms`), together with the tunnel error.
+* **They do not change the subscription.** A blocked site on one server must
+  not remove an otherwise working config; `403`/`429` is a refusal, not proof
+  that the tunnel is dead.
+* Configs the core refuses to load at all (VLESS without TLS/Reality, Reality
+  without `pbk`) are skipped as untestable — current Xray rejects them during
+  config parsing, before any traffic is sent.
+* The core is looked up in `XRAY_BINARY`, then `xray` in `PATH`, then
+  `DATA_DIR/bin`, and only then downloaded from the official
+  [XTLS/Xray-core](https://github.com/XTLS/Xray-core) release. Pin it with
+  `XRAY_BINARY` if you prefer to control the binary yourself.
+
+The same settings are editable from the panel (*Service checks* card): the
+values are validated, written back into the `.env` the process was started
+with and applied to the next cycle without a restart.
+
+> Downloading the core and querying third-party sites costs traffic and time;
+> that is why the checks are opt-in and limited to the fastest
+> `SERVICE_CHECK_SAMPLE` configs.
+
 ### Subscription endpoints
 
 Served by the same process (port `8080` by default):
@@ -218,7 +255,13 @@ Everything is read from `.env` / environment variables — see `.env.example`.
 | `GEOIP_ENABLED` | `true` | resolve country flags |
 | `GEOIP_URL` | `http://ip-api.com/batch` | the free ip-api tier is HTTP-only |
 | `DATA_DIR` | `data` | where subscriptions and state are written |
-| `SUB_HOST` | `0.0.0.0` | bind address of `sub-server` (`127.0.0.1` in Termux) |
+| `SERVICE_CHECK_ENABLED` | `false` | verify real traffic through each config (needs Xray) |
+| `SERVICE_CHECK_URLS` | `telegram.org`, `youtube.com` | comma-separated URLs or a JSON array |
+| `SERVICE_CHECK_TIMEOUT` | `10` | per-request timeout inside the tunnel, seconds |
+| `SERVICE_CHECK_CONCURRENCY` | `4` | parallel cores |
+| `SERVICE_CHECK_SAMPLE` | `10` | how many fastest alive configs are checked |
+| `XRAY_BINARY` | — | path to an Xray core; empty = PATH → `DATA_DIR/bin` → download |
+| `SUB_HOST` | `0.0.0.0` | bind address of the panel + subscriptions (`127.0.0.1` in Termux) |
 | `SUB_PORT` | `8080` | `sub-server` port |
 | `SUB_INBOUND_PORT` | `2080` | local mixed inbound inside the sing-box profile |
 | `SUB_INSECURE` | `true` | allow invalid TLS certificates in the sing-box feed |
@@ -327,6 +370,7 @@ src/local_vless_mgr/
 ├── subserver.py      # aiohttp subscription server (Termux / standalone)
 ├── webapp.py         # FastAPI runtime: panel + subscriptions + collector loop
 ├── panel.py          # panel router, JSON API, single-file HTML UI
+├── service_check.py  # Xray core lookup/download, tunnel-level URL checks
 ├── utils.py          # atomic file writes
 └── backends/
     ├── json_file.py
@@ -364,3 +408,8 @@ termux/
   behind a reverse proxy if that matters.
 * The panel needs the `server` extra (FastAPI + uvicorn); on Termux the
   collector and the aiohttp subscription server run without it.
+* Service checks need an Xray core. The auto-download trusts the official
+  GitHub release over HTTPS; set `XRAY_BINARY` to use your own build.
+* A successful check means the tunnel delivered traffic to that URL at that
+  moment. It is not a speed test and not a guarantee that Telegram or YouTube
+  will work in the client — the app uses other endpoints and protocols.
