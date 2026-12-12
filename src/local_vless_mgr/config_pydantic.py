@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from .config_common import DEFAULT_SOURCE, parse_sources
+from .config_common import DEFAULT_SOURCE, parse_list, parse_sources
+
+DEFAULT_SERVICE_URLS = "https://telegram.org/,https://youtube.com/"
 
 
 class Settings(BaseSettings):
@@ -46,6 +48,14 @@ class Settings(BaseSettings):
     geoip_url: str = "http://ip-api.com/batch"
     geoip_timeout: float = 15.0
 
+    # Service checks through the tunnel (needs an Xray core)
+    service_check_enabled: bool = False
+    service_check_urls: str = DEFAULT_SERVICE_URLS
+    service_check_timeout: float = 10.0
+    service_check_concurrency: int = 4
+    service_check_sample: int = 10  # fastest N alive servers are checked
+    xray_binary: str = ""  # empty = PATH, data/bin, or download
+
     # Subscriptions
     data_dir: str = "data"
     sub_host: str = "0.0.0.0"
@@ -66,3 +76,7 @@ class Settings(BaseSettings):
     @property
     def source_urls(self) -> list[str]:
         return parse_sources(self.sources)
+
+    @property
+    def service_check_targets(self) -> list[str]:
+        return parse_list(self.service_check_urls)

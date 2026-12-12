@@ -12,14 +12,19 @@ DEFAULT_SOURCE = (
 
 def parse_sources(sources: str) -> list[str]:
     """Parse a SOURCES value: comma-separated list or a JSON array."""
-    value = (sources or "").strip()
-    if not value:
+    return parse_list(sources)
+
+
+def parse_list(value: str) -> list[str]:
+    """Parse a comma-separated list or a JSON array of strings."""
+    text = (value or "").strip()
+    if not text:
         return []
-    if value.startswith("[") and value.endswith("]"):
+    if text.startswith("[") and text.endswith("]"):
         try:
-            parsed = json.loads(value)
+            parsed = json.loads(text)
         except json.JSONDecodeError:
             parsed = None
         if isinstance(parsed, list):
             return [str(item).strip() for item in parsed if str(item).strip()]
-    return [item.strip() for item in value.split(",") if item.strip()]
+    return [item.strip() for item in text.split(",") if item.strip()]

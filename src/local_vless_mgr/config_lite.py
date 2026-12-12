@@ -15,7 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .config_common import DEFAULT_SOURCE, parse_sources
+from .config_common import DEFAULT_SOURCE, parse_list, parse_sources
+
+DEFAULT_SERVICE_URLS = "https://telegram.org/,https://youtube.com/"
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
@@ -67,6 +69,12 @@ SPEC: dict[str, tuple[Callable[[str], Any], Any]] = {
     "geoip_enabled": (_as_bool, True),
     "geoip_url": (_as_str, "http://ip-api.com/batch"),
     "geoip_timeout": (_as_float, 15.0),
+    "service_check_enabled": (_as_bool, False),
+    "service_check_urls": (_as_str, DEFAULT_SERVICE_URLS),
+    "service_check_timeout": (_as_float, 10.0),
+    "service_check_concurrency": (_as_int, 4),
+    "service_check_sample": (_as_int, 10),
+    "xray_binary": (_as_str, ""),
     "data_dir": (_as_str, "data"),
     "sub_host": (_as_str, "0.0.0.0"),
     "sub_port": (_as_int, 8080),
@@ -133,6 +141,10 @@ class Settings:
     @property
     def source_urls(self) -> list[str]:
         return parse_sources(self.sources)
+
+    @property
+    def service_check_targets(self) -> list[str]:
+        return parse_list(self.service_check_urls)
 
     def as_dict(self) -> dict[str, Any]:
         return {name: getattr(self, name) for name in SPEC}
