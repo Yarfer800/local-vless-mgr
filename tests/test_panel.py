@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from aiohttp import web
-from aiohttp.test_utils import TestClient, TestServer
+from fastapi.testclient import TestClient
 
 from local_vless_mgr import panel
 from local_vless_mgr.config import Settings
 from local_vless_mgr.models import RunResult
-from local_vless_mgr.panel import PanelState, add_panel_routes, servers_payload, status_payload
+from local_vless_mgr.panel import (
+    PanelState,
+    create_panel_app,
+    servers_payload,
+    status_payload,
+)
 
 CONFIGS = """\
 vless://11111111-2222-3333-4444-555555555555@de.example.com:443?security=reality&sni=de.example.com&pbk=abc&sid=12&type=tcp#%F0%9F%87%A9%F0%9F%87%AA%20Germany%20%E2%9A%A1120ms
@@ -26,15 +30,8 @@ def _settings(tmp_path, **overrides) -> Settings:
     return Settings(**values)
 
 
-def _panel_app(state: PanelState, trigger) -> web.Application:
-    app = web.Application()
-    add_panel_routes(app, state, trigger)
-    return app
-
-
 def test_status_payload_empty(tmp_path):
-    state = PanelState(_settings(tmp_path))
-    payload = status_payload(state)
+    payload = status_payload(PanelState(_settings(tmp_path)))
 
     assert payload["running"] is False
     assert payload["cycle_count"] == 0
@@ -78,32 +75,33 @@ def test_servers_payload_without_files(tmp_path):
     assert servers_payload(tmp_path) == {"count": 0, "servers": []}
 
 
-async def test_index_serves_panel_html(tmp_path):
+def test_index_serves_panel_html(tmp_path):
     state = PanelState(_settings(tmp_path))
-    async with TestClient(TestServer(_panel_app(state, lambda: True))) as client:
-        resp = await client.get("/")
-        assert resp.status == 200
-        assert resp.content_type == "text/html"
-        body = await resp.text()
-        assert "Собрать сейчас" in body
-        assert "/api/status" in body
+    client = TestClient(create_panel_app(state, lambda: True))
+
+    resp = client.get("/")
+
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/html")
+    assert "Собрать сейчас" in resp.text
+    assert "/api/status" in resp.text
 
 
-async def test_api_status_and_servers(tmp_path):
+def test_api_status_and_servers(tmp_path):
     state = PanelState(_settings(tmp_path))
     (tmp_path / "configs.txt").write_text(CONFIGS, encoding="utf-8")
+    client = TestClient(create_panel_app(state, lambda: True))
 
-    async with TestClient(TestServer(_panel_app(state, lambda: True))) as client:
-        resp = await client.get("/api/status")
-        assert resp.status == 200
-        assert (await resp.json())["running"] is False
+    status = client.get("/api/status").json()
+    assert status["running"] is False
+    assert status["totals"]["alive"] == 0
 
-        resp = await client.get("/api/servers")
-        assert resp.status == 200
-        assert (await resp.json())["count"] == 2
+    servers = client.get("/api/servers").json()
+    assert servers["count"] == 2
+    assert servers["last_run"] is None
 
 
-async def test_api_run_starts_cycle(tmp_path):
+def test_api_run_starts_cycle(tmp_path):
     state = PanelState(_settings(tmp_path))
     calls: list[int] = []
 
@@ -111,18 +109,20 @@ async def test_api_run_starts_cycle(tmp_path):
         calls.append(1)
         return not calls[1:]
 
-    async with TestClient(TestServer(_panel_app(state, trigger))) as client:
-        first = await client.post("/api/run")
-        assert first.status == 202
-        assert (await first.json())["started"] is True
+    client = TestClient(create_panel_app(state, trigger))
 
-        second = await client.post("/api/run")
-        assert second.status == 409
-        assert (await second.json())["started"] is False
+    first = client.post("/api/run")
+    assert first.status_code == 202
+    assert first.json() == {"started": True}
 
+    second = client.post("/api/run")
+    assert second.status_code == 409
+    assert second.json()["started"] is False
     assert len(calls) == 2
 
 
 def test_subscription_links_match_server_routes():
+    from local_vless_mgr.subserver import ROUTES
+
     routes = {path for path, _fmt, _note in panel.SUBSCRIPTIONS}
-    assert routes == {"/sub", "/sub.json", "/sub.txt", "/best"}
+    assert routes <= set(ROUTES)

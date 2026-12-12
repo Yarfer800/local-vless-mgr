@@ -17,8 +17,10 @@ dependencies = [
 # pydantic-settings for servers, Docker and local development.
 # Termux installs without it and uses the stdlib fallback in config_lite.py.
 server = [
+    "fastapi>=0.115,<1",
     "pydantic>=2.0,<3",
     "pydantic-settings>=2.0,<3",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.scripts]
@@ -26,6 +28,7 @@ local-vless-mgr = "local_vless_mgr.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27,<1",
     "pydantic>=2.0,<3",
     "pydantic-settings>=2.0,<3",
     "pytest>=8.3",

@@ -1,19 +1,20 @@
-"""Web panel: status, live servers and a manual "collect now" button.
+"""Web panel: FastAPI router with status, live servers and a manual cycle.
 
-The panel is served by the same aiohttp application as the subscription
-endpoints (see ``webapp.py``), so a single process serves both.
+The same FastAPI application also serves the subscription endpoints (assembled
+in ``webapp.py``), so ``local-vless-mgr`` runs the panel, the collector loop and
+the subscriptions from a single process.
 """
 
 from __future__ import annotations
 
-import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from aiohttp import web
+from fastapi import APIRouter, FastAPI
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import __version__
 from .config import Settings
@@ -34,7 +35,7 @@ SUBSCRIPTIONS: list[tuple[str, str, str]] = [
 
 @dataclass(slots=True)
 class PanelState:
-    """Runtime state shared by the collector loop and the HTTP handlers."""
+    """Runtime state shared by the collector loop and the API handlers."""
 
     settings: Settings
     started_at: float = field(default_factory=time.time)
@@ -81,10 +82,9 @@ def status_payload(state: PanelState) -> dict:
             "dead": result.dead if result else 0,
             "pushed": result.pushed if result else 0,
         },
-        "errors": list(state.last_result.errors if result else []) or list(state.errors),
+        "errors": list(result.errors) if result else list(state.errors),
         "subscriptions": [
-            {"path": path, "format": fmt, "note": note}
-            for path, fmt, note in SUBSCRIPTIONS
+            {"path": path, "format": fmt, "note": note} for path, fmt, note in SUBSCRIPTIONS
         ],
     }
 
@@ -135,42 +135,43 @@ def servers_payload(data_dir: Path, persisted: State | None = None) -> dict:
     return {"count": len(servers), "servers": servers}
 
 
-def add_panel_routes(
-    app: web.Application,
-    state: PanelState,
-    trigger: Trigger,
-) -> None:
-    """Register ``/`` and ``/api/*`` on ``app``."""
+def build_router(state: PanelState, trigger: Trigger) -> APIRouter:
+    """Panel UI + JSON API as a router; the handlers are sync on purpose.
 
-    async def index(_request: web.Request) -> web.Response:
-        return web.Response(
-            text=INDEX_HTML,
-            content_type="text/html",
-            charset="utf-8",
-            headers={"Cache-Control": "no-store"},
-        )
+    FastAPI runs ``def`` handlers in a threadpool, so file reads never block
+    the event loop that keeps probing servers.
+    """
+    router = APIRouter()
 
-    async def status(_request: web.Request) -> web.Response:
-        return web.json_response(await asyncio.to_thread(status_payload, state))
+    @router.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        return HTMLResponse(INDEX_HTML, headers={"Cache-Control": "no-store"})
 
-    async def servers(_request: web.Request) -> web.Response:
-        persisted = await asyncio.to_thread(load_state, state.settings.state_file)
-        payload = await asyncio.to_thread(servers_payload, state.data_dir, persisted)
+    @router.get("/api/status")
+    def status() -> JSONResponse:
+        return JSONResponse(status_payload(state))
+
+    @router.get("/api/servers")
+    def servers() -> JSONResponse:
+        persisted = load_state(state.settings.state_file)
+        payload = servers_payload(state.data_dir, persisted)
         payload["last_run"] = persisted.last_run
-        return web.json_response(payload)
+        return JSONResponse(payload)
 
-    async def run_now(_request: web.Request) -> web.Response:
+    @router.post("/api/run")
+    async def run_now() -> JSONResponse:
         if not trigger():
-            return web.json_response(
-                {"started": False, "reason": "cycle already running"},
-                status=409,
-            )
-        return web.json_response({"started": True}, status=202)
+            return JSONResponse({"started": False, "reason": "cycle already running"}, 409)
+        return JSONResponse({"started": True}, 202)
 
-    app.router.add_get("/", index)
-    app.router.add_get("/api/status", status)
-    app.router.add_get("/api/servers", servers)
-    app.router.add_post("/api/run", run_now)
+    return router
+
+
+def create_panel_app(state: PanelState, trigger: Trigger) -> FastAPI:
+    """Standalone panel app — handy for tests and for ``--panel-only`` runs."""
+    app = FastAPI(title="vless-mgr", docs_url=None, redoc_url=None)
+    app.include_router(build_router(state, trigger))
+    return app
 
 
 INDEX_HTML = """<!doctype html>
