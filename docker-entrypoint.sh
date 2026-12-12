@@ -1,10 +1,11 @@
 #!/bin/sh
 # vless-mgr container entrypoint.
 #
-#   docker run ... image                 -> collector daemon (image CMD)
-#   docker run ... image --once          -> collector, one cycle
+#   docker run ... image                 -> panel + subscriptions + collector (CMD)
+#   docker run ... image --once          -> collector, one cycle, no HTTP
+#   docker run ... image --daemon        -> collector loop, no HTTP
 #   docker run ... image python -m local_vless_mgr.subserver
-#                                        -> subscription server
+#                                        -> aiohttp subscription server only
 #
 # Flags (anything starting with "-") are forwarded to the collector CLI;
 # any other command is executed as-is.

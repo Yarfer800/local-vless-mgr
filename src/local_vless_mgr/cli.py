@@ -88,7 +88,7 @@ def show_banner(settings: Settings, panel: str | None = None) -> None:
         add("")
 
     add(f"{C.YELLOW}Subscriptions:{C.RESET}")
-    for host in ["localhost", *_get_local_ips()]:
+    for host in ["localhost", *_get_local_ips()[:3]]:
         base = f"http://{host}:{settings.sub_port}"
         add(f"  {C.CYAN}🔗  {base}/sub        (sing-box JSON){C.RESET}")
         add(f"  {C.CYAN}🔗  {base}/sub.txt    (plain text){C.RESET}")
