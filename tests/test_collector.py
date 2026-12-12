@@ -43,6 +43,62 @@ def fast_network(monkeypatch):
     return configs
 
 
+async def test_service_checks_disabled_by_default(tmp_path, fast_network):
+    settings = make_settings(tmp_path)
+    result = await collector.run_collect(settings)
+
+    assert result.checked == 0
+    assert not (tmp_path / "service_checks.json").exists()
+
+
+async def test_service_checks_are_written_when_enabled(tmp_path, fast_network, monkeypatch):
+    from local_vless_mgr.service_check import ServiceResult, TunnelResult
+
+    async def fake_check(alive, settings, *, core=None):
+        cfg = next(iter(alive.values()))[0]
+        return {
+            cfg.key: TunnelResult(
+                key=cfg.key,
+                address=cfg.address,
+                port=cfg.port,
+                ok=True,
+                services=[ServiceResult("https://telegram.org/", True, 200, 90.0)],
+            )
+        }
+
+    monkeypatch.setattr(collector, "check_alive", fake_check)
+    settings = make_settings(
+        tmp_path,
+        service_check_enabled=True,
+        service_check_urls="https://telegram.org/",
+    )
+    result = await collector.run_collect(settings)
+
+    assert result.checked == 1
+    assert result.services_ok == 1
+    report = json.loads((tmp_path / "service_checks.json").read_text())
+    assert report["services"] == ["https://telegram.org/"]
+    # the subscription itself is unchanged by the checks
+    assert (tmp_path / "configs.txt").read_text().count("vless://") == 3
+
+
+async def test_service_check_failure_does_not_break_the_cycle(tmp_path, fast_network, monkeypatch):
+    async def boom(alive, settings, *, core=None):
+        raise RuntimeError("no core")
+
+    monkeypatch.setattr(collector, "check_alive", boom)
+    settings = make_settings(
+        tmp_path,
+        service_check_enabled=True,
+        service_check_urls="https://telegram.org/",
+    )
+    result = await collector.run_collect(settings)
+
+    assert result.alive == 3
+    assert result.checked == 0
+    assert not (tmp_path / "service_checks.json").exists()
+
+
 async def test_run_collect_publishes_and_persists(tmp_path, fast_network):
     settings = make_settings(tmp_path)
     result = await collector.run_collect(settings)

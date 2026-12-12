@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from pathlib import Path
 
 from .backends import AliveMap, Backend
 from .backends.json_file import JsonBackend
@@ -13,6 +14,7 @@ from .fetcher import fetch_configs
 from .geoip import enrich_countries
 from .models import ProbeResult, RunResult, VlessConfig
 from .prober import probe_all
+from .service_check import check_alive, save_report
 from .state import load_state, save_state, select_sample
 from .subscription import write_subscriptions
 
@@ -97,6 +99,48 @@ def _probe_budget(settings: Settings, sample_size: int) -> float:
     concurrency = max(1, settings.probe_concurrency)
     rounds = math.ceil(sample_size / concurrency)
     return max(settings.probe_timeout * (rounds + 1) * 3, 60)
+
+
+def _service_budget(settings: Settings) -> float:
+    """Upper bound for the tunnel checks of one cycle."""
+    targets = max(1, len(settings.service_check_targets))
+    per_tunnel = 8 + settings.service_check_timeout * targets
+    parallel = max(1, settings.service_check_concurrency)
+    rounds = math.ceil(max(1, settings.service_check_sample) / parallel)
+    return max(rounds * per_tunnel + 15, 30)
+
+
+async def _run_service_checks(
+    settings: Settings,
+    alive: AliveMap,
+) -> dict:
+    """Optional tunnel-level checks; failures never abort the cycle."""
+    if not settings.service_check_enabled or not settings.service_check_targets:
+        return {}
+
+    report_path = Path(settings.data_dir) / "service_checks.json"
+    budget = _service_budget(settings)
+    try:
+        results = await asyncio.wait_for(check_alive(alive, settings), timeout=budget)
+    except TimeoutError:
+        log.error("Service checks timed out after %.0fs — skipped this cycle", budget)
+        return {}
+    except Exception as exc:
+        log.warning("Service checks failed: %s", exc)
+        return {}
+
+    if not results:
+        return {}
+
+    await save_report(report_path, results, services=settings.service_check_targets)
+    working = sum(1 for item in results.values() if item.ok)
+    log.info(
+        "Service checks: %d/%d tunnels delivered traffic (%s)",
+        working,
+        len(results),
+        ", ".join(settings.service_check_targets),
+    )
+    return results
 
 
 def _filter_alive(
@@ -197,6 +241,11 @@ async def run_collect(settings: Settings) -> RunResult:
         insecure=settings.sub_insecure,
     )
     await save_state(settings.state_file, alive)
+
+    # --- 3b. Optional tunnel-level checks (subscriptions stay as they are) ---
+    checks = await _run_service_checks(settings, alive)
+    result.checked = len(checks)
+    result.services_ok = sum(1 for item in checks.values() if item.ok)
 
     # --- 4. Publish to backend ---
     backend = await create_backend(settings)

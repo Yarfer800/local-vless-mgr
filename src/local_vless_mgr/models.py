@@ -305,4 +305,7 @@ class RunResult:
     alive: int = 0
     dead: int = 0
     pushed: int = 0
+    #: Configs that got a tunnel-level check, and how many delivered traffic.
+    checked: int = 0
+    services_ok: int = 0
     errors: list[str] = field(default_factory=list)
