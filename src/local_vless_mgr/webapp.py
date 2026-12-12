@@ -157,9 +157,14 @@ async def _open_browser(url: str) -> None:
         log.debug("Cannot open a browser", exc_info=True)
 
 
-async def serve(settings: Settings, *, open: bool = True) -> None:
+async def serve(
+    settings: Settings,
+    *,
+    open: bool = True,
+    env_file: str | Path = ".env",
+) -> None:
     """Serve the panel and run the collector until interrupted."""
-    state = PanelState(settings)
+    state = PanelState(settings, env_file=Path(env_file))
     collector = Collector(settings, state)
     app = create_app(settings, state, collector.trigger)
 

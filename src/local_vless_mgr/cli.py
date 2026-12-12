@@ -208,7 +208,9 @@ def main(argv: list[str] | None = None) -> None:
         elif args.daemon:
             asyncio.run(run_daemon(settings))
         else:
-            asyncio.run(webapp.serve(settings, open=not args.no_open))
+            asyncio.run(
+                webapp.serve(settings, open=not args.no_open, env_file=args.env)
+            )
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr)
 

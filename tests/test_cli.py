@@ -86,7 +86,9 @@ def test_main_starts_panel_by_default(monkeypatch):
     opened: list[bool] = []
     seen: list[Settings] = []
 
-    async def fake_serve(settings: Settings, *, open: bool = True) -> None:
+    async def fake_serve(
+        settings: Settings, *, open: bool = True, env_file: str = ".env"
+    ) -> None:
         opened.append(open)
         seen.append(settings)
 
@@ -107,7 +109,9 @@ def test_host_and_port_override_settings(monkeypatch):
 
     seen: list[Settings] = []
 
-    async def fake_serve(settings: Settings, *, open: bool = True) -> None:
+    async def fake_serve(
+        settings: Settings, *, open: bool = True, env_file: str = ".env"
+    ) -> None:
         seen.append(settings)
 
     monkeypatch.setattr(webapp, "serve", fake_serve)

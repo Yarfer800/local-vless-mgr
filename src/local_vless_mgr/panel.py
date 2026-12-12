@@ -7,11 +7,13 @@ the subscriptions from a single process.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -20,8 +22,9 @@ from . import __version__
 from .config import Settings
 from .models import RunResult, VlessConfig
 from .parser import parse_line
+from .service_check import load_report
 from .state import State, load_state
-from .utils import read_text
+from .utils import read_text, update_env_values
 
 Trigger = Callable[[], bool]
 
@@ -38,6 +41,7 @@ class PanelState:
     """Runtime state shared by the collector loop and the API handlers."""
 
     settings: Settings
+    env_file: Path = Path(".env")
     started_at: float = field(default_factory=time.time)
     running: bool = False
     cycle_count: int = 0
@@ -51,6 +55,10 @@ class PanelState:
     def data_dir(self) -> Path:
         return Path(self.settings.data_dir)
 
+    @property
+    def report_path(self) -> Path:
+        return self.data_dir / "service_checks.json"
+
 
 def _iso(moment: float | None) -> str | None:
     if moment is None:
@@ -63,6 +71,9 @@ def status_payload(state: PanelState) -> dict:
     now = time.time()
     persisted = load_state(state.settings.state_file)
     result = state.last_result
+    enabled = bool(state.settings.service_check_enabled)
+    report = load_report(state.report_path) if enabled else {}
+    reported = (report.get("results") or {}).values()
 
     return {
         "version": __version__,
@@ -83,6 +94,13 @@ def status_payload(state: PanelState) -> dict:
             "pushed": result.pushed if result else 0,
         },
         "errors": list(result.errors) if result else list(state.errors),
+        "service_checks": {
+            "enabled": enabled,
+            "services": report.get("services") or state.settings.service_check_targets,
+            "checked_at": report.get("checked_at"),
+            "checked": result.checked if result else len(report.get("results") or {}),
+            "ok": result.services_ok if result else sum(1 for item in reported if item.get("ok")),
+        },
         "subscriptions": [
             {"path": path, "format": fmt, "note": note} for path, fmt, note in SUBSCRIPTIONS
         ],
@@ -108,10 +126,15 @@ def _latency(remark: str | None) -> float | None:
         return None
 
 
-def servers_payload(data_dir: Path, persisted: State | None = None) -> dict:
+def servers_payload(
+    data_dir: Path,
+    persisted: State | None = None,
+    report: dict | None = None,
+) -> dict:
     """Parse ``configs.txt`` back into structured rows for the table."""
     text = read_text(data_dir / "configs.txt") or ""
     known = persisted.alive if persisted is not None else {}
+    tunnels = (report or {}).get("results") or {}
 
     servers: list[dict] = []
     for line in text.splitlines():
@@ -119,6 +142,7 @@ def servers_payload(data_dir: Path, persisted: State | None = None) -> dict:
         if cfg is None:
             continue
         latency = known.get(cfg.key)
+        tunnel = tunnels.get(cfg.key) or {}
         servers.append(
             {
                 "name": cfg.remark or f"{cfg.address}:{cfg.port}",
@@ -128,11 +152,93 @@ def servers_payload(data_dir: Path, persisted: State | None = None) -> dict:
                 "security": cfg.stream.security.value,
                 "latency_ms": latency if latency is not None else _latency(cfg.remark),
                 "uri": cfg.to_uri(),
+                "services": tunnel.get("services") or [],
+                "tunnel_ok": tunnel.get("ok"),
+                "tunnel_error": tunnel.get("error"),
             }
         )
 
     servers.sort(key=lambda row: row["latency_ms"] or 10**9)
     return {"count": len(servers), "servers": servers}
+
+
+MAX_SERVICE_URLS = 10
+MAX_TIMEOUT = 120.0
+
+
+def settings_payload(state: PanelState) -> dict:
+    return {
+        "service_check_enabled": bool(state.settings.service_check_enabled),
+        "service_check_urls": state.settings.service_check_targets,
+        "service_check_timeout": float(state.settings.service_check_timeout),
+        "env_file": str(state.env_file),
+    }
+
+
+def _clean_urls(raw: list) -> tuple[list[str], list[str]]:
+    urls: list[str] = []
+    errors: list[str] = []
+    for item in raw:
+        url = str(item).strip()
+        if not url:
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            errors.append(f"Некорректный адрес (нужен http/https): {url}")
+            continue
+        urls.append(url)
+    if len(urls) > MAX_SERVICE_URLS:
+        errors.append(f"Слишком много адресов: максимум {MAX_SERVICE_URLS}")
+    return urls, errors
+
+
+def apply_settings(state: PanelState, data: dict) -> tuple[dict, list[str]]:
+    """Validate the settings form, persist it to .env and apply it live."""
+    errors: list[str] = []
+
+    enabled = data.get("service_check_enabled", state.settings.service_check_enabled)
+    if not isinstance(enabled, bool):
+        errors.append("service_check_enabled должен быть true или false")
+        enabled = bool(state.settings.service_check_enabled)
+
+    raw_urls = data.get("service_check_urls")
+    if raw_urls is None:
+        urls = state.settings.service_check_targets
+    elif isinstance(raw_urls, list):
+        urls, url_errors = _clean_urls(raw_urls)
+        errors.extend(url_errors)
+    else:
+        errors.append("service_check_urls должен быть списком адресов")
+        urls = state.settings.service_check_targets
+
+    raw_timeout = data.get("service_check_timeout", state.settings.service_check_timeout)
+    try:
+        timeout = float(raw_timeout)
+    except (TypeError, ValueError):
+        errors.append("service_check_timeout должен быть числом")
+        timeout = float(state.settings.service_check_timeout)
+    if not 1 <= timeout <= MAX_TIMEOUT:
+        errors.append(f"service_check_timeout должен быть от 1 до {int(MAX_TIMEOUT)} секунд")
+
+    if errors:
+        return settings_payload(state), errors
+
+    try:
+        update_env_values(
+            state.env_file,
+            {
+                "SERVICE_CHECK_ENABLED": "true" if enabled else "false",
+                "SERVICE_CHECK_URLS": json.dumps(urls, ensure_ascii=False),
+                "SERVICE_CHECK_TIMEOUT": f"{timeout:g}",
+            },
+        )
+    except OSError as exc:
+        return settings_payload(state), [f"Не удалось записать {state.env_file}: {exc}"]
+
+    state.settings.service_check_enabled = enabled
+    state.settings.service_check_urls = json.dumps(urls, ensure_ascii=False)
+    state.settings.service_check_timeout = timeout
+    return settings_payload(state), []
 
 
 def build_router(state: PanelState, trigger: Trigger) -> APIRouter:
@@ -154,9 +260,21 @@ def build_router(state: PanelState, trigger: Trigger) -> APIRouter:
     @router.get("/api/servers")
     def servers() -> JSONResponse:
         persisted = load_state(state.settings.state_file)
-        payload = servers_payload(state.data_dir, persisted)
+        report = load_report(state.report_path) if state.settings.service_check_enabled else {}
+        payload = servers_payload(state.data_dir, persisted, report)
         payload["last_run"] = persisted.last_run
+        payload["services"] = report.get("services") or []
+        payload["checked_at"] = report.get("checked_at")
         return JSONResponse(payload)
+
+    @router.get("/api/settings")
+    def get_settings() -> JSONResponse:
+        return JSONResponse(settings_payload(state))
+
+    @router.post("/api/settings")
+    def save_settings(payload: dict) -> JSONResponse:
+        settings, errors = apply_settings(state, payload)
+        return JSONResponse({"settings": settings, "errors": errors}, 400 if errors else 200)
 
     @router.post("/api/run")
     async def run_now() -> JSONResponse:
@@ -241,6 +359,24 @@ INDEX_HTML = """<!doctype html>
     border: 1px solid var(--line); color: var(--dim); background: #11161d; margin-right: 4px; }
   .chip.reality { color: #d2a8ff; border-color: #3b2a52; }
   .chip.tls { color: #79c0ff; border-color: #1f3a52; }
+  .svc { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; border: 1px solid var(--line); margin: 1px 3px 1px 0; background: #11161d; }
+  .svc.ok { color: var(--ok); border-color: #1d3b28; background: #0f2318; }
+  .svc.fail { color: var(--err); border-color: #3d1d1d; background: #241012; }
+  .svc.unknown { color: var(--dim); }
+  .svc.pending { color: var(--warn); border-color: #3d321d; background: #241f10; }
+  .settings { padding: 14px 16px; display: grid; gap: 12px; }
+  .settings label.field { display: grid; gap: 5px; font-size: 13px; color: var(--dim); }
+  .settings input[type="number"], .settings textarea {
+    font: inherit; font-size: 13px; color: var(--text); background: #11161d;
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 100%;
+  }
+  .settings textarea { min-height: 76px; resize: vertical; font-family: var(--mono); }
+  .settings input[type="number"] { max-width: 140px; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text); }
+  .switch input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .hint { color: var(--dim); font-size: 12px; }
+  .settings .row { align-items: flex-end; }
   .lat { font-variant-numeric: tabular-nums; font-weight: 600; }
   .lat.fast { color: var(--ok); } .lat.mid { color: var(--warn); } .lat.slow { color: var(--err); }
   .muted { color: var(--dim); }
@@ -285,11 +421,39 @@ INDEX_HTML = """<!doctype html>
   </section>
 
   <section>
+    <h2>Проверка сервисов <span class="muted" id="svc-state"></span></h2>
+    <div class="settings">
+      <div class="hint">
+        Проверка поднимает клиентское ядро Xray с выбранным конфигом и запрашивает адреса
+        <b>через туннель</b>. Прямых запросов в обход прокси нет: если ядро не запустилось,
+        конфиг помечается как непроверенный. Результаты не влияют на состав подписок.
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="svc-enabled">
+        Проверять доступность сервисов через туннель
+      </label>
+      <label class="field">
+        Адреса (по одному в строке)
+        <textarea id="svc-urls" spellcheck="false" placeholder="https://telegram.org/&#10;https://youtube.com/"></textarea>
+      </label>
+      <div class="row">
+        <label class="field">
+          Таймаут запроса, секунды
+          <input type="number" id="svc-timeout" min="1" max="120" step="1">
+        </label>
+        <button class="primary" id="svc-save">Сохранить</button>
+        <span class="hint" id="svc-file"></span>
+      </div>
+      <div class="errors" id="svc-errors" hidden></div>
+    </div>
+  </section>
+
+  <section>
     <h2>Серверы <span class="muted" id="servers-count"></span></h2>
     <div class="table-scroll">
       <table>
-        <thead><tr><th></th><th>Имя</th><th>Адрес</th><th>Транспорт</th><th>Задержка</th><th></th></tr></thead>
-        <tbody id="servers"><tr><td colspan="6" class="empty">данных пока нет — запустите сбор</td></tr></tbody>
+        <thead><tr><th></th><th>Имя</th><th>Адрес</th><th>Транспорт</th><th>Задержка</th><th>Сервисы</th><th></th></tr></thead>
+        <tbody id="servers"><tr><td colspan="7" class="empty">данных пока нет — запустите сбор</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -411,11 +575,55 @@ function renderSubs(list) {
   }
 }
 
+function serviceHost(url) {
+  try { return new URL(url).host.replace(/^www[.]/, ''); }
+  catch (err) { return url; }
+}
+
+function serviceChips(server) {
+  if (server.tunnel_error) {
+    return '<span class="svc fail" title="' + escapeHtml(server.tunnel_error) + '">туннель ✕</span>';
+  }
+  if (!server.services || !server.services.length) {
+    return '<span class="svc unknown">—</span>';
+  }
+  return server.services.map((item) => {
+    const cls = item.ok ? 'ok' : (item.status ? 'fail' : 'fail');
+    const mark = item.ok ? '✓' : '✕';
+    const title = item.error || (item.status ? 'HTTP ' + item.status : '');
+    const time = item.latency_ms ? ' ' + Math.round(item.latency_ms) + 'ms' : '';
+    return '<span class="svc ' + cls + '" title="' + escapeHtml(title) + '">' +
+      escapeHtml(serviceHost(item.url)) + ' ' + mark + time + '</span>';
+  }).join('');
+}
+
+function renderServiceStatus(svc) {
+  const label = $('svc-state');
+  if (!svc || !svc.enabled) {
+    label.textContent = 'выключена';
+    return;
+  }
+  const checked = svc.checked || 0;
+  const ok = svc.ok || 0;
+  label.textContent = checked ? ok + '/' + checked + ' доставлено' : 'ещё не проверялось';
+}
+
+async function loadSettings() {
+  try {
+    const resp = await fetch('/api/settings', {cache: 'no-store'});
+    const data = await resp.json();
+    $('svc-enabled').checked = !!data.service_check_enabled;
+    $('svc-urls').value = (data.service_check_urls || []).join('\n');
+    $('svc-timeout').value = data.service_check_timeout;
+    $('svc-file').textContent = 'настройки: ' + data.env_file;
+  } catch (err) { /* панель переживёт */ }
+}
+
 function renderServers(data) {
   const body = $('servers');
   $('servers-count').textContent = data.count ? '(' + data.count + ')' : '';
   if (!data.servers.length) {
-    body.innerHTML = '<tr><td colspan="6" class="empty">данных пока нет — запустите сбор</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="empty">данных пока нет — запустите сбор</td></tr>';
     return;
   }
   body.innerHTML = data.servers.map((s, i) => {
@@ -430,6 +638,7 @@ function renderServers(data) {
       '<td><span class="' + sec + '">' + escapeHtml(s.security) + '</span>' +
         '<span class="chip">' + escapeHtml(s.network) + '</span></td>' +
       '<td>' + lat + '</td>' +
+      '<td>' + serviceChips(s) + '</td>' +
       '<td><button data-copy="' + escapeHtml(s.uri) + '">URI</button></td>' +
       '</tr>';
   }).join('');
@@ -444,6 +653,7 @@ async function refreshStatus() {
     const data = await resp.json();
     const cycle = data.last_run + '|' + data.cycle_count;
     renderStatus(data);
+    renderServiceStatus(data.service_checks);
     if (cycle !== lastCycle) {
       lastCycle = cycle;
       refreshServers();
@@ -461,6 +671,34 @@ async function refreshServers() {
   } catch (err) { /* панель переживёт */ }
 }
 
+$('svc-save').addEventListener('click', async () => {
+  const urls = $('svc-urls').value.split('\n').map((line) => line.trim()).filter(Boolean);
+  const body = {
+    service_check_enabled: $('svc-enabled').checked,
+    service_check_urls: urls,
+    service_check_timeout: Number($('svc-timeout').value),
+  };
+  const resp = await fetch('/api/settings', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const data = await resp.json();
+  const box = $('svc-errors');
+  if (data.errors && data.errors.length) {
+    box.hidden = false;
+    box.textContent = data.errors.join('\n');
+    toast('Проверьте настройки');
+    return;
+  }
+  box.hidden = true;
+  $('svc-enabled').checked = data.settings.service_check_enabled;
+  $('svc-urls').value = (data.settings.service_check_urls || []).join('\n');
+  $('svc-timeout').value = data.settings.service_check_timeout;
+  toast('Настройки сохранены');
+  refreshStatus();
+});
+
 $('run').addEventListener('click', async () => {
   const resp = await fetch('/api/run', {method: 'POST'});
   if (resp.status === 202) {
@@ -473,6 +711,7 @@ $('run').addEventListener('click', async () => {
 
 refreshStatus();
 refreshServers();
+loadSettings();
 setInterval(refreshStatus, 2000);
 setInterval(refreshServers, 15000);
 </script>
