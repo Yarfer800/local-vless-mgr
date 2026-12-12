@@ -9,10 +9,20 @@ from local_vless_mgr.cli import _strip_ansi, build_parser, show_banner
 from local_vless_mgr.config import Settings
 
 
-def test_default_mode_is_once():
+def test_default_mode_is_the_web_panel():
     args = build_parser().parse_args([])
     assert args.daemon is False
+    assert args.once is False
+    assert args.web is False  # implied: web is the default when no mode is given
+    assert args.no_open is False
     assert args.env == ".env"
+
+
+def test_web_flag_and_exclusivity():
+    assert build_parser().parse_args(["--web"]).web is True
+    assert build_parser().parse_args(["-w"]).web is True
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--web", "--once"])
 
 
 def test_daemon_flag():
@@ -63,11 +73,60 @@ def test_main_runs_once(monkeypatch):
         calls.append(settings)
 
     monkeypatch.setattr(cli, "run_once", fake_run_once)
-    monkeypatch.setattr(cli, "show_banner", lambda settings: None)
+    monkeypatch.setattr(cli, "show_banner", lambda settings, panel=None: None)
 
     cli.main(["--once"])
     assert len(calls) == 1
     assert calls[0].backend
+
+
+def test_main_starts_panel_by_default(monkeypatch):
+    from local_vless_mgr import webapp
+
+    opened: list[bool] = []
+    seen: list[Settings] = []
+
+    async def fake_serve(settings: Settings, *, open: bool = True) -> None:
+        opened.append(open)
+        seen.append(settings)
+
+    monkeypatch.setattr(webapp, "serve", fake_serve)
+    monkeypatch.setattr(webapp, "panel_url", lambda settings: "http://127.0.0.1:8080/")
+    monkeypatch.setattr(cli, "show_banner", lambda settings, panel=None: None)
+
+    cli.main([])
+    assert opened == [True]
+    assert seen[0].sub_port == 8080
+
+    cli.main(["--no-open"])
+    assert opened == [True, False]
+
+
+def test_host_and_port_override_settings(monkeypatch):
+    from local_vless_mgr import webapp
+
+    seen: list[Settings] = []
+
+    async def fake_serve(settings: Settings, *, open: bool = True) -> None:
+        seen.append(settings)
+
+    monkeypatch.setattr(webapp, "serve", fake_serve)
+    monkeypatch.setattr(cli, "show_banner", lambda settings, panel=None: None)
+
+    cli.main(["--host", "127.0.0.1", "--port", "9000"])
+
+    assert seen[0].sub_host == "127.0.0.1"
+    assert seen[0].sub_port == 9000
+
+
+def test_banner_shows_the_panel(capsys):
+    settings = Settings(_env_file=None, sub_port=8080)
+    show_banner(settings, "http://127.0.0.1:8080/")
+    err = capsys.readouterr().err
+
+    assert "Web panel:" in err
+    assert "http://127.0.0.1:8080/" in err
+    assert "vless-mgr — panel" in err
 
 
 def test_main_daemon(monkeypatch):
@@ -81,7 +140,7 @@ def test_main_daemon(monkeypatch):
 
     monkeypatch.setattr(cli, "run_daemon", fake_run_daemon)
     monkeypatch.setattr(cli, "run_once", fake_run_once)
-    monkeypatch.setattr(cli, "show_banner", lambda settings: None)
+    monkeypatch.setattr(cli, "show_banner", lambda settings, panel=None: None)
 
     cli.main(["--daemon"])
     assert calls == ["daemon"]

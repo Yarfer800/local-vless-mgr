@@ -71,15 +71,21 @@ def _get_local_ips() -> list[str]:
     return sorted(usable)
 
 
-def show_banner(settings: Settings) -> None:
+def show_banner(settings: Settings, panel: str | None = None) -> None:
     """Pretty startup banner (pure Python, no rich)."""
     width = 62
     inner = width - 2
     lines: list[str] = []
     add = lines.append
 
-    add(f"{C.BOLD}{C.CYAN}vless-mgr — collector{C.RESET}")
+    mode = "panel" if panel else "collector"
+    add(f"{C.BOLD}{C.CYAN}vless-mgr — {mode}{C.RESET}")
     add("")
+
+    if panel:
+        add(f"{C.YELLOW}Web panel:{C.RESET}")
+        add(f"  {C.CYAN}🖥  {panel}{C.RESET}")
+        add("")
 
     add(f"{C.YELLOW}Subscriptions:{C.RESET}")
     for host in ["localhost", *_get_local_ips()]:
@@ -132,16 +138,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
+        "--web",
+        "-w",
+        action="store_true",
+        help="Web panel + subscriptions + collector loop (default)",
+    )
+    mode.add_argument(
         "--daemon",
         "-d",
         action="store_true",
-        help="Run in daemon mode (loop every INTERVAL seconds)",
+        help="Run in daemon mode (loop every INTERVAL seconds, no web server)",
     )
     mode.add_argument(
         "--once",
         action="store_true",
-        help="Run once and exit (default)",
+        help="Run one cycle and exit",
     )
+    parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not open the panel in a browser",
+    )
+    parser.add_argument("--host", default=None, help="Bind address (overrides SUB_HOST)")
+    parser.add_argument("--port", type=int, default=None, help="Port (overrides SUB_PORT)")
     parser.add_argument(
         "--env",
         default=".env",
@@ -151,17 +170,45 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_webapp():
+    """Import the FastAPI runtime lazily: it is an optional 'server' extra."""
+    try:
+        from . import webapp
+    except ImportError as exc:  # pragma: no cover - exercised on Termux
+        print(
+            "Error: the web panel needs fastapi + uvicorn (the 'server' extra).\n"
+            "  install: uv sync --extra server\n"
+            "  or run the collector headless: local-vless-mgr --once | --daemon",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+    return webapp
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     settings = Settings(_env_file=args.env)
+    if args.host:
+        settings.sub_host = args.host
+    if args.port:
+        settings.sub_port = args.port
     setup_logging(settings.log_level)
-    show_banner(settings)
+
+    panel = None
+    webapp = None
+    if not args.once and not args.daemon:
+        webapp = _load_webapp()
+        panel = webapp.panel_url(settings)
+
+    show_banner(settings, panel)
 
     try:
-        if args.daemon:
+        if args.once:
+            asyncio.run(run_once(settings))
+        elif args.daemon:
             asyncio.run(run_daemon(settings))
         else:
-            asyncio.run(run_once(settings))
+            asyncio.run(webapp.serve(settings, open=not args.no_open))
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr)
 
