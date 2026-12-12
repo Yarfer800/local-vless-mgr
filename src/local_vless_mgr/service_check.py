@@ -31,7 +31,7 @@ import aiohttp
 
 from .backends.xray_outbound import build_outbound
 from .config import Settings
-from .models import VlessConfig
+from .models import SecurityType, VlessConfig
 from .utils import read_text, write_atomic_async
 
 log = logging.getLogger(__name__)
@@ -219,6 +219,26 @@ async def _wait_for_core(port: int, process: asyncio.subprocess.Process) -> bool
     return False
 
 
+async def _core_tail(process: asyncio.subprocess.Process, limit: int = 4096) -> str:
+    """Last meaningful line the core printed before giving up."""
+    chunks: list[bytes] = []
+    for stream in (process.stderr, process.stdout):
+        if stream is None:
+            continue
+        with contextlib.suppress(TimeoutError, OSError):
+            chunk = await asyncio.wait_for(stream.read(limit), timeout=2)
+            if chunk:
+                chunks.append(chunk)
+
+    text = b"\n".join(chunks).decode("utf-8", "replace").strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return "did not start"
+    # Xray wraps the reason in "a > b > c" — the last part is the useful one.
+    reason = lines[-1].rsplit("> ", 1)[-1].strip()
+    return reason[:240]
+
+
 async def _stop(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
@@ -281,7 +301,7 @@ async def check_tunnel(
                 "run",
                 "-c",
                 str(config_path),
-                stdout=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
         except OSError as exc:
@@ -290,11 +310,7 @@ async def check_tunnel(
 
         try:
             if not await _wait_for_core(port, process):
-                stderr = b""
-                if process.stderr is not None:
-                    stderr = await asyncio.wait_for(process.stderr.read(2048), timeout=2)
-                detail = stderr.decode("utf-8", "replace").strip().splitlines()
-                result.error = f"core fail: {detail[-1] if detail else 'did not start'}"
+                result.error = f"core fail: {await _core_tail(process)}"
                 return result
 
             connector = aiohttp.TCPConnector(force_close=True)
@@ -314,12 +330,35 @@ async def check_tunnel(
     return result
 
 
-def _fastest(alive: dict[str, tuple[VlessConfig, object]], limit: int) -> list[VlessConfig]:
+def unsupported_reason(cfg: VlessConfig) -> str | None:
+    """Why the core cannot be pointed at this config (``None`` = it can)."""
+    if cfg.stream.security is SecurityType.REALITY and not cfg.stream.public_key:
+        return "Reality без pbk: ключ не опубликован в ссылке"
+    if cfg.stream.security is SecurityType.NONE:
+        # Current Xray rejects VLESS without TLS or Reality at config load time,
+        # so such a config cannot be verified (and is unlikely to work at all).
+        return "VLESS без TLS/Reality ядро не принимает"
+    return None
+
+
+def _fastest(
+    alive: dict[str, tuple[VlessConfig, object]],
+    limit: int,
+    *,
+    testable_only: bool = True,
+) -> list[VlessConfig]:
     ordered = sorted(
         alive.values(),
         key=lambda item: getattr(item[1], "latency_ms", None) or 10**9,
     )
-    return [cfg for cfg, _probe in ordered[: max(0, limit)]]
+    picked: list[VlessConfig] = []
+    for cfg, _probe in ordered:
+        if testable_only and unsupported_reason(cfg) is not None:
+            continue
+        picked.append(cfg)
+        if len(picked) >= max(0, limit):
+            break
+    return picked
 
 
 async def check_alive(
@@ -340,7 +379,16 @@ async def check_alive(
 
     configs = _fastest(alive, settings.service_check_sample)
     if not configs:
+        log.warning("Service checks skipped: no config the core can load")
         return {}
+
+    untestable = sum(1 for cfg, _pr in alive.values() if unsupported_reason(cfg) is not None)
+    if untestable:
+        log.info(
+            "Service checks: %d config(s) skipped — the core cannot load them "
+            "(Reality without pbk, VLESS without TLS to a public IP)",
+            untestable,
+        )
 
     semaphore = asyncio.Semaphore(max(1, settings.service_check_concurrency))
     done = 0

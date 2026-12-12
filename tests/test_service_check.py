@@ -114,6 +114,30 @@ async def test_query_reports_connection_errors():
     assert result.error
 
 
+def test_unsupported_configs_are_not_handed_to_the_core():
+    no_pbk = _cfg()
+    assert no_pbk.stream.security.value == "reality"
+    no_pbk.stream.public_key = None
+    assert "pbk" in (service_check.unsupported_reason(no_pbk) or "")
+
+    plain = _cfg("example.com", 443)
+    plain.stream.security = service_check.SecurityType.NONE
+    assert service_check.unsupported_reason(plain) is not None
+
+    tls = _cfg("example.com", 443)
+    tls.stream.security = service_check.SecurityType.TLS
+    assert service_check.unsupported_reason(tls) is None
+
+
+async def test_check_alive_skips_untestable_configs(tmp_path):
+    settings = _settings(tmp_path)
+    broken = _cfg()
+    broken.stream.public_key = None
+    alive = {broken.key: (broken, ProbeResult(alive=True, latency_ms=1))}
+
+    assert await check_alive(alive, settings, core=tmp_path / "xray") == {}
+
+
 async def test_check_alive_skips_without_targets(tmp_path):
     settings = _settings(tmp_path, service_check_urls="")
     alive = {_cfg().key: (_cfg(), ProbeResult(alive=True, latency_ms=10))}
@@ -217,3 +241,36 @@ def test_broken_report_is_ignored(tmp_path):
     assert load_report(path) == {}
 
     assert load_report(tmp_path / "missing.json") == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX python stub core")
+async def test_check_tunnel_reports_delivered_traffic(tmp_path):
+    """A stub core proves the spawn -> wait -> proxied request pipeline."""
+    stub = tmp_path / "xray"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, socket, sys, threading\n"
+        "path = sys.argv[sys.argv.index('-c') + 1]\n"
+        "port = json.load(open(path))['inbounds'][0]['port']\n"
+        "server = socket.socket()\n"
+        "server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+        "server.bind(('127.0.0.1', port))\n"
+        "server.listen(16)\n"
+        "def serve():\n"
+        "    while True:\n"
+        "        conn, _ = server.accept()\n"
+        "        conn.recv(4096)\n"
+        "        conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok')\n"
+        "        conn.close()\n"
+        "threading.Thread(target=serve, daemon=True).start()\n"
+        "threading.Event().wait()\n"
+    )
+    stub.chmod(0o755)
+
+    # plain http keeps the stub simple: aiohttp sends an absolute-form GET
+    result = await check_tunnel(stub, _cfg(), ["http://example.com/"], timeout=3)
+
+    assert result.error is None
+    assert result.ok is True
+    assert result.services[0].ok is True
+    assert result.services[0].status == 200
