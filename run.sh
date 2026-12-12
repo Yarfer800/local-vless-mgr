@@ -73,6 +73,9 @@ print_urls() {
 
 vless-mgr is starting. Give the collector a minute for the first cycle.
 
+  Web panel:
+    http://localhost:${sub_port}/
+
   Subscriptions:
     http://localhost:${sub_port}/sub       sing-box JSON (url-test balancer)
     http://localhost:${sub_port}/sub.txt   plain text, all alive configs

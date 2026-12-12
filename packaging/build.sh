@@ -22,6 +22,17 @@ COMMON_ARGS=(
     --clean
     --onefile
     --collect-submodules local_vless_mgr
+    # uvicorn/fastapi import parts of themselves by name at runtime
+    --collect-submodules uvicorn
+    --collect-submodules fastapi
+    --collect-submodules starlette
+    --hidden-import uvicorn.logging
+    --hidden-import uvicorn.loops.asyncio
+    --hidden-import uvicorn.loops.auto
+    --hidden-import uvicorn.protocols.http.auto
+    --hidden-import uvicorn.protocols.http.h11_impl
+    --hidden-import uvicorn.lifespan.off
+    --hidden-import uvicorn.lifespan.on
     --exclude-module pytest
     --exclude-module ruff
 )

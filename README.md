@@ -6,6 +6,9 @@ Free VLESS configs in, working subscriptions out.
 TXT sources (URL) → parse vless:// → probe (TCP + TLS) → GeoIP → subscriptions + backend
 ```
 
+One process serves everything: the **web panel** at `http://localhost:8080/`,
+the subscription files, and the collector loop behind them.
+
 ---
 
 ## What it does
@@ -35,6 +38,12 @@ cp .env.example .env      # optional: tune BACKEND / SOURCES
 
 Windows: `run.bat`
 
+The stack now runs as **one** container: the panel at
+`http://localhost:8080/`, the subscriptions next to it, the collector loop in
+the same process. The panel shows what the last cycle found, the live servers
+with latency, and has a **Collect now** button that starts a cycle without
+waiting for `INTERVAL`.
+
 Create the Marzban admin user once:
 
 ```bash
@@ -51,7 +60,7 @@ use, then just proxy the command.
 
 | Command | What it does |
 |---|---|
-| `./run.sh` | `docker compose up -d --build`, then prints subscription/panel URLs |
+| `./run.sh` | `docker compose up -d --build`, then prints panel + subscription URLs |
 | `./run.sh once` | run one collection cycle in a throwaway container and exit |
 | `./run.sh logs` | follow collector logs (`logs -f --tail=100`) |
 | `./run.sh status` | show container status (`docker compose ps`) |
@@ -91,19 +100,59 @@ bash termux/run.sh status
 troubleshooting: **[termux/README.md](termux/README.md)**.
 
 Termux ships Python 3.12 and cannot build `pydantic-core` (Rust) reliably, so
-`pydantic` lives in the optional `server` extra: the Docker image and local dev
-use it, Termux installs only `aiohttp` + `python-dotenv` and falls back to a
-stdlib settings implementation (`config_lite.py`, parity-tested against the
-pydantic one). Force the fallback with `VLESS_MGR_CONFIG=lite`.
+`pydantic`, `fastapi` and `uvicorn` live in the optional `server` extra: the
+Docker image and local dev use it, Termux installs only `aiohttp` +
+`python-dotenv` and falls back to a stdlib settings implementation
+(`config_lite.py`, parity-tested against the pydantic one). Force the fallback
+with `VLESS_MGR_CONFIG=lite`.
+
+The web panel needs the `server` extra, so Termux stays panel-less and keeps
+using the aiohttp subscription server (`local_vless_mgr.subserver`).
 
 ---
 
-## Subscription endpoints
+## Web panel
 
-Served by the `sub-server` container (port `8080` by default):
+```
+http://localhost:8080/
+```
+
+`local-vless-mgr` with no arguments starts the panel on `SUB_HOST:SUB_PORT`,
+opens the browser (`--no-open` disables that) and runs the collector loop in
+the background — no separate collector process or `--daemon` flag needed.
+
+What it shows and does:
+
+| | |
+|---|---|
+| Status | running / idle, cycle counter, last run time, countdown to the next cycle |
+| Totals | found / alive / dead-slow / published in the last cycle |
+| Servers | live servers sorted by latency: name, `host:port`, TLS/Reality + transport chips, one-click URI copy |
+| Subscriptions | copy/open links for `/sub`, `/sub.json`, `/sub.txt`, `/best` |
+| Errors | fetch and probe errors of the last cycle |
+
+**Collect now** (`POST /api/run`) starts a cycle immediately. Cycles are
+serialised by a lock, so a manual run never overlaps with the scheduled one;
+pressing the button twice returns `409` instead of queueing a duplicate.
+
+The JSON API is intentionally tiny:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/status` | totals, timings, errors, subscription list |
+| `GET /api/servers` | parsed `configs.txt` rows with latency and URI |
+| `POST /api/run` | `202 {"started": true}` or `409` when a cycle is already running |
+
+Headless modes stay available: `--once` (single cycle) and `--daemon` (loop
+only, no HTTP at all).
+
+### Subscription endpoints
+
+Served by the same process (port `8080` by default):
 
 | URL | Format | For |
 |---|---|---|
+| `http://localhost:8080/` | **Web panel** | status, servers, manual cycle |
 | `http://localhost:8080/sub` | **sing-box JSON** | sing-box / Hiddify: every server plus a `urltest` balancer named `🇺🇳 Best` |
 | `http://localhost:8080/sub.json` | same | clients that require an explicit `.json` path |
 | `http://localhost:8080/sub.txt` | Plain text | v2rayNG, Nekobox, V2Box, Streisand, anything else |
@@ -211,18 +260,23 @@ To use the published image instead of a local build, replace `build: .` with
 `image: ghcr.io/yarfer800/local-vless-mgr:latest` in `docker-compose.yml`.
 
 Standalone binaries read `.env` from the working directory and write to
-`data/`, exactly like the Docker setup:
+`data/`, exactly like the Docker setup. Start the binary without arguments and
+the panel opens in the default browser:
 
 ```bash
 # Linux / macOS
 chmod +x vless-mgr-linux-x86_64
-./vless-mgr-linux-x86_64 --once
+./vless-mgr-linux-x86_64              # panel on http://localhost:8080/
+./vless-mgr-linux-x86_64 --once       # one cycle, no HTTP
 ```
 
 ```bat
 rem Windows
-vless-mgr-windows-x86_64.exe --once
+vless-mgr-windows-x86_64.exe
 ```
+
+Options: `--no-open` (do not launch the browser), `--host` / `--port`
+(override `SUB_HOST` / `SUB_PORT`), `--once`, `--daemon`.
 
 Rebuild them yourself (PyInstaller cannot cross-compile — run it on the target
 OS):
@@ -242,7 +296,8 @@ first launch; the `.env` file has to be UTF-8 without BOM.
 uv sync                          # venv + deps, including the dev group
 uv run local-vless-mgr --once    # one cycle
 uv run local-vless-mgr --daemon  # daemon, INTERVAL from .env
-uv run python -m local_vless_mgr.subserver   # subscription server on :8080
+uv run local-vless-mgr           # panel + subscriptions + loop on :8080
+uv run python -m local_vless_mgr.subserver   # aiohttp subscription server on :8080
 uv run pytest                    # 125 tests
 uv run ruff check .
 ```
@@ -269,7 +324,9 @@ src/local_vless_mgr/
 ├── geoip.py          # ip-api.com batches of 100
 ├── subscription.py   # configs.txt / best.txt / sub.json
 ├── state.py          # stable sampling and cross-cycle state
-├── subserver.py      # aiohttp subscription server
+├── subserver.py      # aiohttp subscription server (Termux / standalone)
+├── webapp.py         # FastAPI runtime: panel + subscriptions + collector loop
+├── panel.py          # panel router, JSON API, single-file HTML UI
 ├── utils.py          # atomic file writes
 └── backends/
     ├── json_file.py
@@ -302,3 +359,8 @@ termux/
   beyond ~1500 alive servers a country may stay unresolved (no flag).
 * `SUB_INSECURE=true` disables certificate checks in the sing-box feed, because
   most free servers use self-signed certificates.
+* The panel has no authentication. It binds to `SUB_HOST` (default `0.0.0.0`),
+  so anyone on the network can press **Collect now**; use `SUB_HOST=127.0.0.1`
+  behind a reverse proxy if that matters.
+* The panel needs the `server` extra (FastAPI + uvicorn); on Termux the
+  collector and the aiohttp subscription server run without it.

@@ -129,6 +129,9 @@ set "PANEL_PORT=%PANEL_PORT:"=%"
 echo.
 echo vless-mgr is starting. Give the collector a minute for the first cycle.
 echo.
+echo   Web panel:
+echo     http://localhost:%SUB_PORT%/
+echo.
 echo   Subscriptions:
 echo     http://localhost:%SUB_PORT%/sub       sing-box JSON (url-test balancer)
 echo     http://localhost:%SUB_PORT%/sub.txt   plain text, all alive configs

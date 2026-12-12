@@ -49,12 +49,16 @@ services:
       mysql:
         condition: service_healthy
 
-  # ─── vless-mgr (сборщик конфигов) ──────────────────────
+  # ─── vless-mgr (панель + подписки + сборщик) ───────────
   vless-mgr:
     build: .
     image: local-vless-mgr:latest
-    container_name: vls-collector
+    container_name: vls-mgr
     restart: unless-stopped
+    # Один процесс: веб-панель на /, подписки на /sub*, сборщик в фоне.
+    command: ["--web", "--no-open"]
+    ports:
+      - "${SUB_PORT:-8080}:8080"
     environment:
       BACKEND: ${BACKEND:-marzban}
       DATA_DIR: /app/data
@@ -73,26 +77,14 @@ services:
       MAX_LATENCY_MS: ${MAX_LATENCY_MS:-1000}
       # Интервал цикла
       INTERVAL: ${INTERVAL:-3600}
+      # Подписки и панель
+      SUB_HOST: 0.0.0.0
+      SUB_PORT: "8080"
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     depends_on:
       - marzban
     volumes:
       - ./data:/app/data:z
-
-  # ─── HTTP-сервер подписок ──────────────────────────────
-  sub-server:
-    build: .
-    image: local-vless-mgr:latest
-    container_name: vls-subs
-    restart: unless-stopped
-    command: ["python", "-m", "local_vless_mgr.subserver"]
-    environment:
-      DATA_DIR: /data
-      SUB_PORT: "8080"
-    ports:
-      - "${SUB_PORT:-8080}:8080"
-    volumes:
-      - ./data:/data:z
 
 volumes:
   vls_mysql_data:

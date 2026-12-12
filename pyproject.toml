@@ -1,6 +1,6 @@
 [project]
 name = "local-vless-mgr"
-version = "0.2.0"
+version = "0.3.0"
 description = "Collect free VLESS configs, probe them, and publish Marzban / sing-box / plain-text subscriptions"
 readme = "README.md"
 authors = [
