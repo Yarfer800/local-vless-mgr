@@ -18,6 +18,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import Response
 
+from . import __version__
 from .collector import run_collect
 from .config import Settings
 from .panel import PanelState, build_router
@@ -137,6 +138,16 @@ def create_app(settings: Settings, state: PanelState, trigger=None) -> FastAPI:
     """Panel + subscription endpoints in one FastAPI application."""
     app = FastAPI(title="vless-mgr", docs_url=None, redoc_url=None, openapi_url=None)
     app.include_router(build_router(state, trigger or (lambda: False)))
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict:
+        return {
+            "status": "ok",
+            "version": __version__,
+            "running": state.running,
+            "cycle_count": state.cycle_count,
+            "uptime_seconds": round(max(0.0, time.time() - state.started_at), 3),
+        }
 
     root = Path(settings.data_dir)
     for path, (filename, content_type) in ROUTES.items():

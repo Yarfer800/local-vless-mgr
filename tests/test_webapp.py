@@ -53,6 +53,19 @@ def test_missing_subscription_returns_503(tmp_path):
     assert resp.headers["Retry-After"] == "60"
 
 
+def test_healthz_ok_without_subscription(tmp_path):
+    state = PanelState(_settings(tmp_path))
+    client = TestClient(create_app(_settings(tmp_path), state))
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["version"]
+    assert body["running"] is False
+    assert body["cycle_count"] == 0
+    assert body["uptime_seconds"] >= 0
+
+
 async def test_collector_runs_one_cycle(tmp_path, monkeypatch):
     calls: list[Settings] = []
 
