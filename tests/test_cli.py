@@ -172,3 +172,31 @@ def test_local_ips_are_valid():
     for ip in cli._get_local_ips():
         assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip)
         assert not ip.startswith("127.")
+
+def test_banner_respects_no_color(monkeypatch, capsys):
+    monkeypatch.setenv("NO_COLOR", "1")
+    settings = Settings(_env_file=None, sub_port=8080)
+    show_banner(settings, "http://127.0.0.1:8080/")
+    err = capsys.readouterr().err
+
+    assert "\033[" not in err
+    assert "vless-mgr — panel" in err
+    assert "Web panel:" in err
+    assert "http://127.0.0.1:8080/" in err
+    assert "Subscriptions:" in err
+    assert "http://localhost:8080/sub" in err
+    assert "Backend:" in err
+    # line breaks and the box survive as plain text
+    lines = err.splitlines()
+    assert any(line.startswith("╭") for line in lines)
+    assert any(line.startswith("╰") for line in lines)
+    assert len({len(line) for line in lines if line.startswith("│")}) == 1
+
+
+def test_banner_empty_no_color_keeps_ansi(monkeypatch, capsys):
+    monkeypatch.setenv("NO_COLOR", "")
+    settings = Settings(_env_file=None, sub_port=8080)
+    show_banner(settings)
+    err = capsys.readouterr().err
+
+    assert "\033[" in err
