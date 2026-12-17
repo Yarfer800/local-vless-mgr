@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import ipaddress
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -28,6 +29,11 @@ class C:
 
 def _strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
+
+
+def _no_color() -> bool:
+    """True when NO_COLOR is set to a non-empty value (https://no-color.org)."""
+    return bool(os.environ.get("NO_COLOR"))
 
 
 def _width(text: str) -> int:
@@ -112,14 +118,17 @@ def show_banner(settings: Settings, panel: str | None = None) -> None:
     top = f"╭{'─' * inner}╮"
     bot = f"╰{'─' * inner}╯"
 
-    out = sys.stderr
-    out.write("\n")
-    out.write(f"{C.GREEN}{top}{C.RESET}\n")
+    rendered = ["", f"{C.GREEN}{top}{C.RESET}"]
     for line in lines:
         pad = max(inner - _width(line) - 1, 0)
-        out.write(f"{C.GREEN}│{C.RESET} {line}{' ' * pad}{C.GREEN}│{C.RESET}\n")
-    out.write(f"{C.GREEN}{bot}{C.RESET}\n")
-    out.write("\n")
+        rendered.append(f"{C.GREEN}│{C.RESET} {line}{' ' * pad}{C.GREEN}│{C.RESET}")
+    rendered.append(f"{C.GREEN}{bot}{C.RESET}")
+    rendered.append("")
+    text = "\n".join(rendered) + "\n"
+    if _no_color():
+        text = _strip_ansi(text)
+    out = sys.stderr
+    out.write(text)
     out.flush()
 
 

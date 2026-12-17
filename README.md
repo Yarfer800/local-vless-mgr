@@ -275,6 +275,7 @@ Everything is read from `.env` / environment variables — see `.env.example`.
 | `INTERVAL` | `3600` | cycle period in `--daemon` mode |
 | `STATE_FILE` | `data/state.json` | state persisted between cycles |
 | `LOG_LEVEL` | `INFO` | log level |
+| `NO_COLOR` | — | set to any non-empty value (e.g. `1`) for a plain-text startup banner without ANSI codes |
 
 ---
 
